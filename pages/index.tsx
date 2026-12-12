@@ -1,0 +1,430 @@
+import { createAuthClient } from 'better-auth/react';
+import {
+  ArrowUp, Circle, CircleCheck, CircleDashed, CircleDot, CirclePlay, CircleX,
+  ChevronDown, ChevronRight, Command, List, LogOut, PanelRight, Plus, Search,
+  Sparkles, Ticket as TicketIcon, X,
+} from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { createTicket, getSession, getTickets, streamChat } from '../src/api';
+import { ticketStatuses, type Ticket, type Viewer } from '../src/contracts';
+import '../src/styles.css';
+
+const auth = createAuthClient();
+const statusIcons = {
+  backlog: CircleDashed,
+  todo: Circle,
+  in_progress: CirclePlay,
+  in_review: CircleDot,
+  done: CircleCheck,
+  canceled: CircleX,
+};
+const shortDate = new Intl.DateTimeFormat('ja-JP', { month: 'numeric', day: 'numeric' });
+const longDate = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'long' });
+
+function errorText(error: unknown) {
+  return error instanceof Error && !(error instanceof TypeError)
+    ? error.message
+    : 'サーバーに接続できませんでした。';
+}
+
+export default function Home() {
+  const [session, setSession] = useState<Awaited<ReturnType<typeof getSession>>>();
+  const [error, setError] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getSession(controller.signal).then(setSession).catch((failure: unknown) => {
+      if (!controller.signal.aborted) setError(errorText(failure));
+    });
+    return () => controller.abort();
+  }, []);
+
+  async function signIn() {
+    setSigningIn(true);
+    setError('');
+    try {
+      const result = await auth.signIn.social({ provider: 'google', callbackURL: '/' });
+      if (result.error) throw new Error('Google ログインを開始できませんでした。');
+    } catch (failure) {
+      setError(errorText(failure));
+      setSigningIn(false);
+    }
+  }
+
+  async function signOut() {
+    try {
+      const result = await auth.signOut();
+      if (result.error) throw new Error('ログアウトできませんでした。');
+      if (session) setSession({ ...session, viewer: null });
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }
+
+  if (session?.viewer) {
+    return <Desk viewer={session.viewer} signOut={signOut} authError={error} />;
+  }
+  return (
+    <main className="login">
+      <section className="login-card">
+        <span className="brand-icon"><TicketIcon size={20} /></span>
+        <h1>Ticket Desk</h1>
+        {session
+          ? <button className="login-button" onClick={signIn} disabled={signingIn || !session.googleReady}>
+              {signingIn ? 'ログイン中…' : 'Google でログイン'}
+            </button>
+          : !error && <p role="status">読み込み中…</p>}
+        {session && !session.googleReady && <p>Google ログインは未設定です。</p>}
+        {windowError(session) && <p role="alert">Google ログインに失敗しました。設定とアカウントを確認してください。</p>}
+        {error && <p role="alert">{error}</p>}
+      </section>
+    </main>
+  );
+}
+
+function windowError(session: Awaited<ReturnType<typeof getSession>> | undefined) {
+  return session && new URLSearchParams(window.location.search).has('error');
+}
+
+type ChatTurn = {
+  requestId: string;
+  message: string;
+  text: string;
+  ticket?: Ticket;
+  error?: string;
+  pending: boolean;
+};
+
+function Desk({ viewer, signOut, authError }: {
+  viewer: Viewer;
+  signOut: () => Promise<void>;
+  authError: string;
+}) {
+  const [tickets, setTickets] = useState<Ticket[]>();
+  const [listError, setListError] = useState('');
+  const [collapsed, setCollapsed] = useState<Set<Ticket['status']>>(new Set());
+  const [assistantOpen, setAssistantOpen] = useState(true);
+  const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
+  const [draft, setDraft] = useState<{ requestId: string; status: Ticket['status'] }>();
+  const [query, setQuery] = useState('');
+  const [showEmpty, setShowEmpty] = useState(false);
+  const [created, setCreated] = useState<Ticket>();
+  const [message, setMessage] = useState('');
+  const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [active, setActive] = useState(false);
+  const inFlight = useRef<AbortController | null>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const chatEnd = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getTickets(controller.signal).then((loaded) => {
+      setTickets((current) => {
+        const stored = new Set(loaded.map(({ id }) => id));
+        return [...(current ?? []).filter(({ id }) => !stored.has(id)), ...loaded];
+      });
+    }).catch((failure: unknown) => {
+      if (!controller.signal.aborted) setListError(errorText(failure));
+    });
+    return () => {
+      controller.abort();
+      inFlight.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    chatEnd.current?.scrollIntoView({ block: 'nearest' });
+  }, [turns, assistantOpen]);
+
+  useEffect(() => {
+    function shortcuts(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.altKey || draft) return;
+      if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable]')) return;
+      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+        event.preventDefault();
+        setAssistantOpen(true);
+        requestAnimationFrame(() => composer.current?.focus());
+      } else if (!event.metaKey && !event.ctrlKey && event.key.toLowerCase() === 'c') {
+        event.preventDefault();
+        setDraft({ requestId: crypto.randomUUID(), status: 'todo' });
+      } else if (!event.metaKey && !event.ctrlKey && event.key === '/') {
+        event.preventDefault();
+        search.current?.focus();
+      }
+    }
+    window.addEventListener('keydown', shortcuts);
+    return () => window.removeEventListener('keydown', shortcuts);
+  }, [draft]);
+
+  function addTicket(ticket: Ticket) {
+    setTickets((previous) => [ticket, ...(previous || []).filter(({ id }) => id !== ticket.id)]);
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      next.delete(ticket.status);
+      return next;
+    });
+    setQuery('');
+    setListError('');
+  }
+
+  function openDraft(status: Ticket['status'] = 'todo') {
+    setCreated(undefined);
+    setDraft({ requestId: crypto.randomUUID(), status });
+  }
+
+  function toggleStatus(status: Ticket['status']) {
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      if (next.has(status)) next.delete(status);
+      else next.add(status);
+      return next;
+    });
+  }
+
+  async function send(requestId: string, text: string, retry = false) {
+    if (inFlight.current) return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    setActive(true);
+    const update = (change: (turn: ChatTurn) => ChatTurn) => {
+      setTurns((previous) => previous.map((turn) => turn.requestId === requestId ? change(turn) : turn));
+    };
+    if (retry) update((turn) => ({ ...turn, text: '', error: undefined, pending: true }));
+    else setTurns((previous) => [...previous, { requestId, message: text, text: '', pending: true }]);
+
+    try {
+      await streamChat({ requestId, message: text }, controller.signal, (event) => {
+        if (event.type === 'text') update((turn) => ({ ...turn, text: turn.text + event.delta }));
+        if (event.type === 'ticket') {
+          const ticket = event.ticket;
+          update((turn) => ({ ...turn, ticket }));
+          addTicket(ticket);
+        }
+      });
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      update((turn) => ({ ...turn, error: errorText(failure) }));
+      const refreshed = await getTickets(controller.signal).catch(() => null);
+      if (refreshed) setTickets(refreshed);
+    } finally {
+      inFlight.current = null;
+      if (!controller.signal.aborted) {
+        update((turn) => ({ ...turn, pending: false }));
+        setActive(false);
+      }
+    }
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const text = message.trim();
+    if (!text || inFlight.current) return;
+    setMessage('');
+    void send(crypto.randomUUID(), text);
+  }
+
+  const term = query.trim().toLowerCase();
+  const matching = (tickets ?? []).filter((ticket) =>
+    !term || [ticket.title, ticket.details].some((value) => value?.toLowerCase().includes(term)),
+  );
+
+  return (
+    <div className="workspace">
+      <aside className="sidebar" aria-label="ナビゲーション">
+        <div className="brand"><span className="brand-icon"><TicketIcon size={17} /></span>Ticket Desk</div>
+        <a className="nav-link" href="/" aria-current="page"><List size={17} /> チケット</a>
+        <button className="nav-link nav-action" onClick={() => { setAssistantOpen(true); requestAnimationFrame(() => composer.current?.focus()); }}><Sparkles size={17} /> アシスタント</button>
+        <div className="account">
+          <span className="avatar">{viewer.name.slice(0, 1)}</span>
+          <div className="account-name"><strong>{viewer.name}</strong><span>{viewer.local ? 'ローカル開発' : viewer.email}</span></div>
+          {!viewer.local && <button className="icon-button" title="ログアウト" aria-label="ログアウト" onClick={signOut}><LogOut size={16} /></button>}
+        </div>
+        {authError && <p className="error" role="alert">{authError}</p>}
+      </aside>
+      <main className="board">
+        <header className="board-header">
+          <h1>チケット</h1>
+          <div className="header-actions">
+            <button className="outline-button" onClick={() => setAssistantOpen(!assistantOpen)} aria-expanded={assistantOpen} aria-controls="assistant" aria-label="アシスタント"><PanelRight size={17} /></button>
+            <button className="primary-button" onClick={() => openDraft()}><Plus size={16} /> 新規チケット <kbd>C</kbd></button>
+          </div>
+        </header>
+        {selectedTicket && <TicketDetail ticket={selectedTicket} close={() => setSelectedTicket(null)} />}
+        <div className="list-toolbar">
+          <label className="list-search"><Search size={16} /><input ref={search} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="チケットを検索" aria-label="チケットを検索" /><kbd>/</kbd></label>
+          <label className="empty-toggle"><input type="checkbox" checked={showEmpty} onChange={(event) => setShowEmpty(event.target.checked)} /> 空のグループ</label>
+        </div>
+        {listError && <p className="board-message error" role="alert">{listError}</p>}
+        {!tickets && !listError && <p className="board-message" role="status">読み込み中…</p>}
+        {tickets && !matching.length && <div className="list-empty">
+          <TicketIcon size={22} />
+          <h2>{term ? '一致するチケットがありません' : 'チケットはまだありません'}</h2>
+          {!term && <button className="outline-button" onClick={() => openDraft()}><Plus size={15} /> 新規チケット</button>}
+        </div>}
+        {tickets && <div className="groups">
+          {ticketStatuses.map(([status, label]) => {
+            const Icon = statusIcons[status];
+            const group = matching.filter((ticket) => ticket.status === status);
+            if (!group.length && (!showEmpty || term)) return null;
+            const expanded = !collapsed.has(status);
+            return (
+              <section key={status} className="status-group">
+                <div className="group-header">
+                  <h2><button className="group-toggle" onClick={() => toggleStatus(status)} aria-expanded={expanded} aria-controls={`group-${status}`}>
+                    {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                    <Icon size={15} className={`status-icon ${status}`} /> {label} <span>{group.length}</span>
+                  </button></h2>
+                  <button className="group-add" aria-label={`${label} にチケットを追加`} onClick={() => openDraft(status)}><Plus size={15} /></button>
+                </div>
+                <ul id={`group-${status}`} hidden={!expanded}>
+                  {group.map((ticket) => <li key={ticket.id}>
+                    <button className="ticket-row" aria-pressed={selectedTicket?.id === ticket.id} onClick={() => setSelectedTicket(ticket)}>
+                      <Icon size={15} className={`status-icon ${status}`} />
+                      <span className="ticket-title">{ticket.title}</span>
+                      <time dateTime={ticket.createdAt}>{shortDate.format(new Date(ticket.createdAt))}</time>
+                      <ChevronRight className="row-chevron" size={15} />
+                    </button>
+                  </li>)}
+                </ul>
+              </section>
+            );
+          })}
+        </div>}
+      </main>
+      {assistantOpen && <aside className="assistant" id="assistant" aria-label="アシスタント">
+        <header className="assistant-header"><Sparkles size={17} /><h2>アシスタント</h2><button className="icon-button" onClick={() => setAssistantOpen(false)} aria-label="アシスタントを閉じる"><X size={16} /></button></header>
+        <div className="chat-log" role="log" aria-label="チャット">
+          {!turns.length && <div className="chat-empty">
+            <span className="chat-empty-icon"><Sparkles size={22} /></span>
+            <p>追加したいチケットを入力</p>
+            <button className="prompt" onClick={() => { setMessage('牛乳を買うを追加して'); composer.current?.focus(); }}>
+              牛乳を買うを追加して
+            </button>
+          </div>}
+          {turns.map((turn) => <section className="turn" key={turn.requestId}>
+            <p className="user-message">{turn.message}</p>
+            {turn.ticket && <button className="created-ticket" onClick={() => turn.ticket && setSelectedTicket(turn.ticket)}><CircleCheck size={16} /><span>{turn.ticket.title}</span><ChevronRight size={15} /></button>}
+            {(turn.text || turn.pending) && <p className="assistant-message">{turn.text || '応答中…'}</p>}
+            {turn.error && <div className="turn-error" role="alert"><p>{turn.error}</p>
+              {!turn.ticket && <button className="outline-button" disabled={active} onClick={() => void send(turn.requestId, turn.message, true)}>再試行</button>}
+            </div>}
+          </section>)}
+          <div ref={chatEnd} />
+        </div>
+        <form className="composer" onSubmit={submit}>
+          <label className="visually-hidden" htmlFor="message">メッセージ</label>
+          <textarea id="message" ref={composer} value={message} placeholder="チケットの追加を依頼…" maxLength={2000} rows={2}
+            onChange={(event) => setMessage(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }
+            }} />
+          <div className="composer-footer">
+            <span title="⌘ / Ctrl + Enter で入力欄に移動"><Command size={13} /> ↵</span>
+            <button className="send-button" type="submit" disabled={!message.trim() || active} aria-label="送信"><ArrowUp size={18} /></button>
+          </div>
+        </form>
+      </aside>}
+      {draft && <TicketComposer key={draft.requestId} draft={draft} close={() => setDraft(undefined)} saved={(ticket) => {
+        addTicket(ticket);
+        setDraft(undefined);
+        setCreated(ticket);
+      }} />}
+      {created && <div className="creation-notice">
+        <span role="status"><CircleCheck size={17} /> チケットを作成しました</span>
+        <button className="notice-action" onClick={() => { setSelectedTicket(created); setCreated(undefined); }}>開く</button>
+        <button className="icon-button" aria-label="通知を閉じる" onClick={() => setCreated(undefined)}><X size={15} /></button>
+      </div>}
+    </div>
+  );
+}
+
+function TicketDetail({ ticket, close }: { ticket: Ticket; close: () => void }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const Icon = statusIcons[ticket.status];
+  const label = ticketStatuses.find(([value]) => value === ticket.status)?.[1];
+  useEffect(() => { heading.current?.focus(); }, [ticket.id]);
+
+  return <section className="ticket-detail" aria-label="チケット詳細">
+    <header className="detail-header">
+      <TicketIcon size={17} /><h2 ref={heading} tabIndex={-1}>{ticket.title}</h2>
+      <button className="icon-button" onClick={close} aria-label="詳細を閉じる"><X size={16} /></button>
+    </header>
+    <div className="detail-content">
+      <dl className="detail-properties">
+        <div><dt>ステータス</dt><dd><Icon size={16} className={`status-icon ${ticket.status}`} />{label}</dd></div>
+        <div><dt>作成日</dt><dd><time dateTime={ticket.createdAt}>{longDate.format(new Date(ticket.createdAt))}</time></dd></div>
+      </dl>
+      {ticket.details && <p className="detail-description">{ticket.details}</p>}
+    </div>
+  </section>;
+}
+
+function TicketComposer({ draft, close, saved }: {
+  draft: { requestId: string; status: Ticket['status'] };
+  close: () => void;
+  saved: (ticket: Ticket) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const title = useRef<HTMLInputElement>(null);
+  const [status, setStatus] = useState(draft.status);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const Icon = statusIcons[status];
+
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    title.current?.focus();
+    return () => element?.close();
+  }, []);
+
+  async function submitTicket(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving) return;
+    const fields = new FormData(event.currentTarget);
+    const titleValue = String(fields.get('title') ?? '').trim();
+    if (!titleValue) {
+      setError('タイトルを入力してください。');
+      title.current?.focus();
+      return;
+    }
+    setError('');
+    setSaving(true);
+    try {
+      saved(await createTicket({
+        requestId: draft.requestId, status, title: titleValue,
+        details: String(fields.get('details') ?? '').trim() || null,
+      }));
+    } catch (failure) {
+      setError(errorText(failure));
+      setSaving(false);
+    }
+  }
+
+  return <dialog ref={dialog} className="ticket-dialog" aria-labelledby="dialog-heading" onCancel={(event) => { event.preventDefault(); if (!saving) close(); }}>
+    <form onSubmit={submitTicket}>
+      <header className="dialog-header">
+        <span className="dialog-icon"><TicketIcon size={19} /></span><h2 id="dialog-heading">新規チケット</h2>
+        <button type="button" onClick={close} disabled={saving} className="icon-button" aria-label="閉じる"><X size={17} /></button>
+      </header>
+      <div className="dialog-fields">
+        <label>タイトル<input ref={title} name="title" maxLength={200} placeholder="例：牛乳を買う" required /></label>
+        <label>説明<textarea name="details" maxLength={2000} rows={4} placeholder="詳細を追加（任意）" /></label>
+        {error && <p className="error" role="alert">{error}</p>}
+      </div>
+      <footer className="dialog-footer">
+        <label className="status-select"><Icon className={`status-icon ${status}`} size={16} />
+          <select aria-label="ステータス" value={status} onChange={(event) => setStatus(event.target.value as Ticket['status'])}>
+            {ticketStatuses.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        <button type="submit" className="primary-button" disabled={saving}>{saving ? '作成中…' : 'チケットを作成'}</button>
+      </footer>
+    </form>
+  </dialog>;
+}

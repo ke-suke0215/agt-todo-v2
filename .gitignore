@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.void/
+.void-wrangler.jsonc
+.data/
+.env
+.env.*
+*.tsbuildinfo
