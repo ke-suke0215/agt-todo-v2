@@ -6,10 +6,10 @@
     "node": "^24.22.0 || >=26.12.0"
   },
   "scripts": {
-    "dev": "node --env-file-if-exists=.env ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173 --strictPort",
+    "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
     "dev:local": "TICKET_LOCAL_LOGIN=1 npm run dev",
     "build": "vite build",
-    "check": "tsc --noEmit"
+    "check": "void prepare && tsc --noEmit"
   },
   "dependencies": {
     "@hono/node-server": "^1",

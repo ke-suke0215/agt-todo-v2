@@ -90,7 +90,14 @@ time { flex: none; font-size: 11px; color: var(--muted); margin-left: auto; }
 .assistant { position: absolute; right: 12px; bottom: 12px; width: min(384px, calc(100% - 24px)); height: min(520px, 68%); background: #19191b; border: 1px solid #343438; border-radius: 10px; display: flex; flex-direction: column; box-shadow: 0 12px 38px #0009; }
 .assistant-header { flex: none; gap: 8px; padding: 0 12px; color: var(--accent); }
 .assistant-header h2 { font-size: 14px; color: #ebebed; }
+.assistant-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.assistant-actions .toolbar-button { padding: 4px 6px; font-size: 11px; white-space: nowrap; }
+.assistant-actions [aria-pressed="true"] { background: #303037; }
 .chat-log { min-height: 0; overflow-y: auto; flex: 1; padding: 18px; }
+.history-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.history-header h3 { font-size: 13px; }
+.conversation-list { display: grid; gap: 4px; list-style: none; padding: 0; }
+.conversation-list button { width: 100%; justify-content: space-between; text-align: left; padding: 8px; }
 .chat-empty { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 8px; gap: 11px; }
 .chat-empty-icon { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 8px; background: #242437; color: var(--accent); }
 .chat-empty p { font-size: 14px; font-weight: 650; }
@@ -114,6 +121,7 @@ time { flex: none; font-size: 11px; color: var(--muted); margin-left: auto; }
 .send-button { display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 7px; background: var(--action); color: #fff; }
 .turn-error, .error { color: #f1a4ab; }
 .turn-error button { margin-top: 7px; }
+.turn-error button + button { margin-left: 6px; }
 
 .login { min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
 .login-card { display: grid; gap: 18px; width: min(100%, 360px); padding: 32px; border: 1px solid var(--border); border-radius: 14px; background: #1c1c20; }

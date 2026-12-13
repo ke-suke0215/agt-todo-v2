@@ -6,10 +6,17 @@
 erDiagram
     "ユーザー" ||--o{ Ticket : "起票する"
     "ユーザー" ||--o{ "チャット送信" : "送信する"
+    "ユーザー" ||--o{ Conversation : "所有する"
+    Conversation ||--o{ "チャット送信" : "含む"
     "チャット送信" |o..o| Ticket : "作成のきっかけ"
 
     "ユーザー" {
         string id "Better Auth の user.id"
+    }
+    Conversation {
+        string id PK "OpenAI の会話 ID"
+        string userId FK "conversations.user_id → user.id"
+        datetime updatedAt
     }
     Ticket {
         string id
@@ -53,6 +60,8 @@ erDiagram
 
 ## 保存範囲
 
-ローカル SQLite には認証データとチケットを保存する。再送を識別する `request_id` は `tickets` に記録する。会話履歴の保存は後続で設計する。
+D1 には認証データ、チケット、会話 ID と所有者・最終更新日時を保存する。再送を識別する `request_id` は `tickets` に記録する。
+
+ユーザーとアシスタントの発言、ツール呼び出しと実行結果は OpenAI Conversations API に保存する。会話一覧は D1 から更新日時の新しい順で取得し、履歴取得とメッセージ送信の前に D1 で所有者を確認する。履歴画面に返すのはユーザーとアシスタントの発言のみ。
 
 初版の範囲と構成は [個人用 Todo アプリの初版](mvp.md) に記載する。

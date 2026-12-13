@@ -21,10 +21,29 @@ export const ticketSchema = z.object({
 
 export type Ticket = z.infer<typeof ticketSchema>;
 
+export const conversationIdSchema = z.string().max(128).regex(/^conv_[a-zA-Z0-9_-]+$/);
+
+export const conversationSchema = z.object({
+  id: conversationIdSchema,
+  updatedAt: z.iso.datetime(),
+});
+
+export const chatMessageSchema = z.object({
+  id: z.string(),
+  role: z.enum(['user', 'assistant']),
+  text: z.string(),
+});
+
+export type Conversation = z.infer<typeof conversationSchema>;
+export type ChatMessage = z.infer<typeof chatMessageSchema>;
+
 export const chatInput = z.object({
   requestId: z.uuid(),
   message: z.string().trim().min(1).max(2000),
+  conversationId: z.string().optional(),
 });
+
+export type ChatInput = z.infer<typeof chatInput>;
 
 export const ticketInput = z.object({
   title: z.string().trim().min(1).max(200),
@@ -39,6 +58,7 @@ export const createTicketInput = ticketInput.extend({
 export type CreateTicketInput = z.infer<typeof createTicketInput>;
 
 export const chatEvent = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('conversation'), id: conversationIdSchema }),
   z.object({ type: z.literal('text'), delta: z.string() }),
   z.object({ type: z.literal('ticket'), ticket: ticketSchema }),
   z.object({ type: z.literal('error'), message: z.string() }),

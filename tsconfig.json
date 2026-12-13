@@ -1,4 +1,5 @@
 {
+  "extends": "./.void/tsconfig.json",
   "compilerOptions": {
     "target": "ES2023",
     "lib": ["ES2023", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
@@ -8,7 +9,7 @@
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "types": ["node", "vite/client"]
+    "types": ["node", "vite/client", "void/env"]
   },
-  "include": ["src", "pages", "routes", "server", "*.config.ts"]
+  "include": ["src", "pages", "routes", "server", "db", "auth.ts", "env.ts", "*.config.ts"]
 }

@@ -1,6 +1,9 @@
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { z } from 'zod';
-import { chatEvent, ticketSchema, viewerSchema, type ChatEvent, type CreateTicketInput } from './contracts';
+import {
+  chatEvent, chatMessageSchema, conversationSchema, ticketSchema, viewerSchema,
+  type ChatEvent, type ChatInput, type CreateTicketInput,
+} from './contracts';
 
 async function requireOk(response: Response) {
   if (response.ok) return response;
@@ -28,8 +31,18 @@ export async function createTicket(input: CreateTicketInput) {
   return z.object({ ticket: ticketSchema }).parse(await response.json()).ticket;
 }
 
+export async function getConversations(signal: AbortSignal) {
+  const response = await fetch('/api/chat/conversations', { signal }).then(requireOk);
+  return z.object({ conversations: conversationSchema.array() }).parse(await response.json()).conversations;
+}
+
+export async function getConversationMessages(id: string, signal: AbortSignal) {
+  const response = await fetch(`/api/chat/conversations/${encodeURIComponent(id)}`, { signal }).then(requireOk);
+  return z.object({ messages: chatMessageSchema.array() }).parse(await response.json()).messages;
+}
+
 export async function streamChat(
-  input: { requestId: string; message: string },
+  input: ChatInput,
   signal: AbortSignal,
   receive: (event: ChatEvent) => void,
 ) {

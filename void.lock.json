@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "source": {
+    "name": "agt-todo-v2",
+    "workers_dev": true,
+    "d1_databases": [
+      {
+        "binding": "DB",
+        "database_name": "agt-todo-v2-db",
+        "database_id": "12a23696-d241-429e-88be-25f630d2f448",
+        "migrations_dir": "db/migrations"
+      }
+    ]
+  },
+  "resolved": {
+    "name": "agt-todo-v2",
+    "workers_dev": true,
+    "d1_databases": [
+      {
+        "binding": "DB",
+        "database_name": "agt-todo-v2-db",
+        "database_id": "12a23696-d241-429e-88be-25f630d2f448",
+        "migrations_dir": "db/migrations"
+      }
+    ],
+    "account_id": "ee21f5a940ddc4a35fa275e8df85f01a",
+    "compatibility_date": "2026-03-24"
+  },
+  "text": "{\n  \"name\": \"agt-todo-v2\",\n  \"workers_dev\": true,\n  \"d1_databases\": [\n    {\n      \"binding\": \"DB\",\n      \"database_name\": \"agt-todo-v2-db\",\n      \"database_id\": \"12a23696-d241-429e-88be-25f630d2f448\",\n      \"migrations_dir\": \"db/migrations\"\n    }\n  ],\n  \"account_id\": \"ee21f5a940ddc4a35fa275e8df85f01a\",\n  \"compatibility_date\": \"2026-03-24\"\n}\n"
+}

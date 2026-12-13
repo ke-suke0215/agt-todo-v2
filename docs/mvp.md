@@ -11,8 +11,9 @@
 3. 「牛乳を買うを追加して」と送る。
 4. チャットに保存結果が表示され、一覧の「Todo」グループにタスクが1件増える。
 5. ページを再読み込みしても、追加した Todo が1件だけ残る。
+6. アシスタントの「履歴」から会話を開き、保存された発言を確認して続きを送る。
 
-会話履歴、複数件の一括追加、チャットからの検索・更新・削除、意味検索、MCP は後続の候補とする。
+会話タイトルと削除、複数件の一括追加、チャットからの検索・更新・削除、意味検索、MCP は後続の候補とする。
 
 ## 画面
 
@@ -24,12 +25,13 @@ Linear の Issues 一覧と起票の流れを参考に、黒に近いサイド�
 
 ## 構成
 
-現在の開発は Void の Node.js ターゲットとローカル SQLite で行う。Better Auth を直接使い、Google OAuth を設定する前は開発専用ユーザーで試せる。[ローカル起動手順](../README.md)
+開発には Void の Cloudflare ターゲットと D1 エミュレーターを使う。Google OAuth を設定する前は開発専用ユーザーで試せる。[ローカル起動手順](../README.md)
 
-- Void の Hono ベースの標準サーバールートを使う。Cloudflare Workers への対応は後続で検討する。
-- 認証は Better Auth の Google OAuth を使う。利用できる Google アカウントは本人のアカウントに限定する。
-- チケットの保存先は SQLite の `tickets` テーブル。Cloudflare に対応する際は D1 を候補とする。
+- Void の Hono ベースの標準サーバールートを使う。
+- 認証は Void Auth の Google OAuth を使う。利用できる Google アカウントは本人のアカウントに限定する。
+- チケットの保存先は D1 の `tickets` テーブル。
 - サーバーから OpenAI Agents SDK を使って OpenAI Responses API を直接呼び出す。ローカルでは `.env` から `OPENAI_API_KEY` を読む。
+- OpenAI Conversations API が会話本文とツールの呼び出し・実行結果を保存する。「新しい会話」は最初にメッセージを送った時点で作る。D1 の `conversations` は会話 ID、所有者、最終更新日時を管理する。
 - サーバーがツールを実行し、返答と操作結果を SSE でブラウザに返す。一覧は保存結果を受けて更新する。
 
 ## 参考実装と最初の検証
@@ -38,4 +40,4 @@ Linear の Issues 一覧と起票の流れを参考に、黒に近いサイド�
 - Google OAuth、セッション検証、保護画面の導線は `auth-template` を参考にした。
 - Cloudflare 対応時は、Workers 上でツール呼び出し、D1 保存、SSE 配信を一続きで確かめる。[Agents SDK の対応環境](https://openai.github.io/openai-agents-js/guides/troubleshooting/)
 
-データと操作のルールは [初版のドメインモデル](domain-model.md) に記載する。
+データと操作のルールは [初版のドメインモデル](domain-model.md)、Workers への移行は [Cloudflare デプロイ手順](cloudflare-deployment.md) に記載する。

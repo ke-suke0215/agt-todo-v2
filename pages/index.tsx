@@ -1,15 +1,14 @@
-import { createAuthClient } from 'better-auth/react';
+import { auth } from 'void/client';
 import {
   ArrowUp, Check, Circle, CircleCheck, CircleDashed, CircleDot, CirclePlay, CircleX,
-  ChevronDown, ChevronRight, Command, List, LogOut, Plus, Search,
+  ChevronDown, ChevronRight, Command, History, List, LogOut, Plus, Search,
   Sparkles, Ticket as TicketIcon, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { createTicket, getSession, getTickets, streamChat } from '../src/api';
-import { ticketStatuses, type Ticket, type Viewer } from '../src/contracts';
+import { createTicket, getConversationMessages, getConversations, getSession, getTickets, streamChat } from '../src/api';
+import { ticketStatuses, type ChatMessage, type Conversation, type Ticket, type Viewer } from '../src/contracts';
 import '../src/styles.css';
 
-const auth = createAuthClient();
 const statusIcons = {
   backlog: CircleDashed,
   todo: Circle,
@@ -20,6 +19,7 @@ const statusIcons = {
 };
 const shortDate = new Intl.DateTimeFormat('ja-JP', { month: 'numeric', day: 'numeric' });
 const longDate = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'long' });
+const conversationDate = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'medium' });
 
 function errorText(error: unknown) {
   return error instanceof Error && !(error instanceof TypeError)
@@ -113,7 +113,16 @@ function Desk({ viewer, signOut, authError }: {
   const [message, setMessage] = useState('');
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [active, setActive] = useState(false);
+  const [savedMessages, setSavedMessages] = useState<ChatMessage[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+  const [messagesReady, setMessagesReady] = useState(true);
+  const conversationId = useRef<string | undefined>(undefined);
+  const historyRequest = useRef<AbortController | null>(null);
   const inFlight = useRef<AbortController | null>(null);
+  const streams = useRef(new Set<AbortController>());
   const composer = useRef<HTMLTextAreaElement>(null);
   const assistantLauncher = useRef<HTMLButtonElement>(null);
   const chatEnd = useRef<HTMLDivElement>(null);
@@ -131,13 +140,14 @@ function Desk({ viewer, signOut, authError }: {
     });
     return () => {
       controller.abort();
-      inFlight.current?.abort();
+      for (const stream of streams.current) stream.abort();
+      historyRequest.current?.abort();
     };
   }, []);
 
   useEffect(() => {
     chatEnd.current?.scrollIntoView({ block: 'nearest' });
-  }, [turns, assistantOpen]);
+  }, [turns, savedMessages, assistantOpen, historyOpen]);
 
   useEffect(() => {
     function shortcuts(event: KeyboardEvent) {
@@ -195,10 +205,58 @@ function Desk({ viewer, signOut, authError }: {
     });
   }
 
+  function switchConversation(id?: string) {
+    inFlight.current = null;
+    historyRequest.current?.abort();
+    setHistoryOpen(false);
+    setHistoryLoading(false);
+    setHistoryError('');
+    setActive(false);
+    setTurns([]);
+    setSavedMessages([]);
+    setMessage('');
+    setMessagesReady(!id);
+    conversationId.current = id;
+  }
+
+  async function loadHistory<T>(load: (signal: AbortSignal) => Promise<T>, apply: (value: T) => void) {
+    historyRequest.current?.abort();
+    const controller = new AbortController();
+    historyRequest.current = controller;
+    setHistoryLoading(true);
+    setHistoryError('');
+    try {
+      const result = await load(controller.signal);
+      if (!controller.signal.aborted) apply(result);
+    } catch (failure) {
+      if (!controller.signal.aborted) setHistoryError(errorText(failure));
+    } finally {
+      if (historyRequest.current === controller) {
+        historyRequest.current = null;
+        setHistoryLoading(false);
+      }
+    }
+  }
+
+  function openHistory() {
+    setHistoryOpen(true);
+    setConversations([]);
+    void loadHistory(getConversations, setConversations);
+  }
+
+  function openConversation(id: string) {
+    switchConversation(id);
+    void loadHistory((signal) => getConversationMessages(id, signal), (loaded) => {
+      setSavedMessages(loaded);
+      setMessagesReady(true);
+    });
+  }
+
   async function send(requestId: string, text: string, retry = false) {
     if (inFlight.current) return;
     const controller = new AbortController();
     inFlight.current = controller;
+    streams.current.add(controller);
     setActive(true);
     const update = (change: (turn: ChatTurn) => ChatTurn) => {
       setTurns((previous) => previous.map((turn) => turn.requestId === requestId ? change(turn) : turn));
@@ -207,22 +265,30 @@ function Desk({ viewer, signOut, authError }: {
     else setTurns((previous) => [...previous, { requestId, message: text, text: '', pending: true }]);
 
     try {
-      await streamChat({ requestId, message: text }, controller.signal, (event) => {
+      await streamChat({ requestId, message: text, conversationId: conversationId.current }, controller.signal, (event) => {
+        if (event.type === 'ticket') addTicket(event.ticket);
+        if (inFlight.current !== controller || controller.signal.aborted) return;
+        if (event.type === 'conversation') conversationId.current = event.id;
         if (event.type === 'text') update((turn) => ({ ...turn, text: turn.text + event.delta }));
         if (event.type === 'ticket') {
           const ticket = event.ticket;
           update((turn) => ({ ...turn, ticket }));
-          addTicket(ticket);
         }
       });
     } catch (failure) {
       if (controller.signal.aborted) return;
-      update((turn) => ({ ...turn, error: errorText(failure) }));
+      if (inFlight.current === controller) update((turn) => ({ ...turn, error: errorText(failure) }));
       const refreshed = await getTickets(controller.signal).catch(() => null);
-      if (refreshed) setTickets(refreshed);
+      if (refreshed && !controller.signal.aborted) {
+        setTickets((current) => {
+          const known = new Set(refreshed.map(({ id }) => id));
+          return [...(current ?? []).filter(({ id }) => !known.has(id)), ...refreshed];
+        });
+      }
     } finally {
-      inFlight.current = null;
-      if (!controller.signal.aborted) {
+      streams.current.delete(controller);
+      if (inFlight.current === controller && !controller.signal.aborted) {
+        inFlight.current = null;
         update((turn) => ({ ...turn, pending: false }));
         setActive(false);
       }
@@ -232,7 +298,7 @@ function Desk({ viewer, signOut, authError }: {
   function submit(event: FormEvent) {
     event.preventDefault();
     const text = message.trim();
-    if (!text || inFlight.current) return;
+    if (!text || inFlight.current || historyOpen || !messagesReady) return;
     setMessage('');
     void send(crypto.randomUUID(), text);
   }
@@ -316,40 +382,82 @@ function Desk({ viewer, signOut, authError }: {
             closeAssistant();
           }
         }}>
-          <header className="assistant-header"><Sparkles size={16} /><h2>アシスタント</h2><button className="icon-button" onClick={closeAssistant} aria-label="アシスタントを閉じる"><X size={16} /></button></header>
-          <div className="chat-log" role="log" aria-label="チャット">
-            {!turns.length && <div className="chat-empty">
-              <span className="chat-empty-icon"><Sparkles size={22} /></span>
-              <p>追加したいチケットを入力</p>
-              <button className="prompt" onClick={() => { setMessage('牛乳を買うを追加して'); composer.current?.focus(); }}>
-                牛乳を買うを追加して
-              </button>
-            </div>}
-            {turns.map((turn) => <section className="turn" key={turn.requestId}>
-              <p className="user-message">{turn.message}</p>
-              {turn.ticket && <button className="created-ticket" onClick={() => turn.ticket && setSelectedTicket(turn.ticket)}><CircleCheck size={16} /><span>{turn.ticket.title}</span><ChevronRight size={15} /></button>}
-              {(turn.text || turn.pending) && <p className="assistant-message">{turn.text || '応答中…'}</p>}
-              {turn.error && <div className="turn-error" role="alert"><p>{turn.error}</p>
-                {!turn.ticket && <button className="outline-button" disabled={active} onClick={() => void send(turn.requestId, turn.message, true)}>再試行</button>}
-              </div>}
-            </section>)}
-            <div ref={chatEnd} />
-          </div>
-          <form className="composer" onSubmit={submit}>
-            <label className="visually-hidden" htmlFor="message">メッセージ</label>
-            <textarea id="message" ref={composer} value={message} placeholder="チケットの追加を依頼…" maxLength={2000} rows={2}
-              onChange={(event) => setMessage(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  event.currentTarget.form?.requestSubmit();
-                }
-              }} />
-            <div className="composer-footer">
-              <span title="⌘ / Ctrl + Enter で入力欄に移動"><Command size={13} /> ↵</span>
-              <button className="send-button" type="submit" disabled={!message.trim() || active} aria-label="送信"><ArrowUp size={18} /></button>
+          <header className="assistant-header">
+            <Sparkles size={16} /><h2>アシスタント</h2>
+            <div className="assistant-actions">
+              <button className="toolbar-button" onClick={() => { switchConversation(); requestAnimationFrame(() => composer.current?.focus()); }}><Plus size={14} /> 新しい会話</button>
+              <button className="toolbar-button" aria-pressed={historyOpen} onClick={openHistory}><History size={14} /> 履歴</button>
+              <button className="icon-button" onClick={closeAssistant} aria-label="アシスタントを閉じる"><X size={16} /></button>
             </div>
-          </form>
+          </header>
+          {historyOpen ? <section className="chat-log" aria-label="会話履歴">
+            <div className="history-header">
+              <h3>会話履歴</h3>
+              <button className="toolbar-button" onClick={() => {
+                historyRequest.current?.abort();
+                setHistoryOpen(false);
+                setHistoryError('');
+                if (!messagesReady && conversationId.current) openConversation(conversationId.current);
+              }}>会話に戻る</button>
+            </div>
+            {historyLoading && <p role="status">読み込み中…</p>}
+            {historyError && <div className="turn-error" role="alert"><p>{historyError}</p>
+              <button className="outline-button" onClick={openHistory}>再試行</button>
+            </div>}
+            {!historyLoading && !historyError && !conversations.length && <p>保存された会話はまだありません。</p>}
+            <ul className="conversation-list">
+              {conversations.map(({ id, updatedAt }) => <li key={id}>
+                <button className="toolbar-button" onClick={() => openConversation(id)}>
+                  <time dateTime={updatedAt}>{conversationDate.format(new Date(updatedAt))}</time>
+                  <ChevronRight size={14} />
+                </button>
+              </li>)}
+            </ul>
+          </section> : <>
+            <div className="chat-log" role="log" aria-label="チャット">
+              {historyLoading && <p role="status">読み込み中…</p>}
+              {historyError && <div className="turn-error" role="alert"><p>{historyError}</p>
+                <button className="outline-button" onClick={() => {
+                  if (conversationId.current) openConversation(conversationId.current);
+                }}>再試行</button>
+              </div>}
+              {messagesReady && !turns.length && !savedMessages.length && <div className="chat-empty">
+                <span className="chat-empty-icon"><Sparkles size={22} /></span>
+                <p>追加したいチケットを入力</p>
+                <button className="prompt" onClick={() => { setMessage('牛乳を買うを追加して'); composer.current?.focus(); }}>
+                  牛乳を買うを追加して
+                </button>
+              </div>}
+              {savedMessages.map((item) => <div className="turn" key={item.id}>
+                <p className={item.role === 'user' ? 'user-message' : 'assistant-message'}>{item.text}</p>
+              </div>)}
+              {turns.map((turn) => <section className="turn" key={turn.requestId}>
+                <p className="user-message">{turn.message}</p>
+                {turn.ticket && <button className="created-ticket" onClick={() => turn.ticket && setSelectedTicket(turn.ticket)}><CircleCheck size={16} /><span>{turn.ticket.title}</span><ChevronRight size={15} /></button>}
+                {(turn.text || turn.pending) && <p className="assistant-message">{turn.text || '応答中…'}</p>}
+                {turn.error && <div className="turn-error" role="alert"><p>{turn.error}</p>
+                  {!turn.ticket && <button className="outline-button" disabled={active} onClick={() => void send(turn.requestId, turn.message, true)}>再試行</button>}
+                  <button className="outline-button" onClick={openHistory}>履歴を確認</button>
+                </div>}
+              </section>)}
+              <div ref={chatEnd} />
+            </div>
+            <form className="composer" onSubmit={submit}>
+              <label className="visually-hidden" htmlFor="message">メッセージ</label>
+              <textarea id="message" ref={composer} value={message} placeholder="メッセージを入力…" maxLength={2000} rows={2} disabled={!messagesReady}
+                onChange={(event) => setMessage(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    event.currentTarget.form?.requestSubmit();
+                  }
+                }} />
+              <div className="composer-footer">
+                <span title="⌘ / Ctrl + Enter で入力欄に移動"><Command size={13} /> ↵</span>
+                <button className="send-button" type="submit" disabled={!message.trim() || active || !messagesReady} aria-label="送信"><ArrowUp size={18} /></button>
+              </div>
+            </form>
+          </>}
         </aside>}
       </div>
       <div className="utility-bar">

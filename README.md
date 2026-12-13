@@ -10,12 +10,13 @@ Node.js の推奨バージョンは `.nvmrc` に記載。
 nvm install
 nvm use
 npm ci
+npx void db migrate
 npm run dev:local
 ```
 
 [http://127.0.0.1:5173](http://127.0.0.1:5173) を開く。開発専用のユーザーでチケットを操作できる。`.env` に `OPENAI_API_KEY` があれば、チャットから起票できる。モデルは既定で `gpt-6-luna` を使い、`OPENAI_MODEL` で変更できる。
 
-SQLite ファイルは開発専用ユーザーが `.data/local.sqlite`、Google ログインが `.data/app.sqlite`。どちらも初回アクセスで作られる。
+Google ログインと開発専用ユーザーは同じローカル D1 を使い、チケットは作成者ごとに表示される。以前の `.data/*.sqlite` のデータを引き継ぐ場合は別途インポートが必要。
 
 ## Google ログインで試す
 
@@ -38,3 +39,5 @@ BETTER_AUTH_SECRET=
 npm run check
 npm run build
 ```
+
+Cloudflare に公開する場合は [デプロイ手順](docs/cloudflare-deployment.md) を参照。

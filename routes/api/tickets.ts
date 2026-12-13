@@ -1,13 +1,13 @@
 import { defineHandler } from 'void';
-import { getApplication } from '../../server/application';
+import { createTicket, listTickets } from '../../server/database';
+import { getViewer } from '../../server/viewer';
 import { createTicketInput } from '../../src/contracts';
 
 export const GET = defineHandler(async (c) => {
   c.header('Cache-Control', 'no-store');
-  const app = await getApplication();
-  const viewer = await app.viewer(c.req.raw);
+  const viewer = await getViewer(c.req.raw);
   if (!viewer) return c.json({ error: 'ログインしてください。' }, 401);
-  return c.json({ tickets: app.tickets.list(viewer.id) });
+  return c.json({ tickets: await listTickets(viewer.id) });
 });
 
 export const POST = defineHandler(async (c) => {
@@ -19,13 +19,12 @@ export const POST = defineHandler(async (c) => {
   if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
     return c.json({ error: '送信形式が無効です。' }, 415);
   }
-  const app = await getApplication();
-  const viewer = await app.viewer(request);
+  const viewer = await getViewer(request);
   if (!viewer) return c.json({ error: 'ログインしてください。' }, 401);
   const parsed = createTicketInput.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return c.json({ error: 'タイトル・説明・ステータスを確認してください。' }, 400);
 
   const { requestId, status, ...input } = parsed.data;
   c.header('Cache-Control', 'no-store');
-  return c.json({ ticket: app.tickets.create(viewer.id, requestId, input, status) });
+  return c.json({ ticket: await createTicket(viewer.id, requestId, input, status) });
 });
