@@ -107,10 +107,19 @@ time { flex: none; font-size: 11px; color: var(--muted); margin-left: auto; }
 .turn p { overflow-wrap: anywhere; white-space: pre-wrap; }
 .user-message { justify-self: end; padding: 8px 11px; background: #2a2d45; border-radius: 11px 11px 3px; }
 .assistant-message { color: #dfdfe4; }
-.created-ticket { display: flex; align-items: center; gap: 8px; border: 1px solid #37373f; background: transparent; text-align: left; border-radius: 7px; padding: 8px; overflow-wrap: anywhere; }
-.created-ticket span { flex: 1; }
-.created-ticket svg { flex: none; color: #83c5a3; }
-.created-ticket:hover { background: #2b2c35; }
+.agent-activity { padding: 8px 10px; border: 1px solid #37373f; border-radius: 7px; overflow-wrap: anywhere; }
+.agent-activity summary { color: var(--muted); cursor: pointer; }
+.agent-activity p { margin: 4px 0; }
+.agent-activity button { text-align: left; }
+.agent-results { display: grid; gap: 3px; padding-left: 12px; margin: 4px 0; }
+.agent-tool-data { margin-top: 6px; font-size: 12px; }
+.agent-tool-data pre { margin: 4px 0; padding: 6px; background: #161619; white-space: pre-wrap; overflow-wrap: anywhere; }
+.delete-approval { margin-top: 6px; }
+.approval-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.danger-button { color: #f9a5a5; }
+.reasoning-effort { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.reasoning-effort select { background: #25252b; color: #ebebed; border: 1px solid #37373f; border-radius: 5px; font: inherit; padding: 3px; }
+.conversation-list time { white-space: nowrap; color: var(--muted); font-size: 11px; }
 .composer { margin: 0 16px 16px; border: 1px solid #383840; border-radius: 10px; background: #232327; padding: 9px; flex: none; }
 .composer:focus-within { border-color: #777caa; }
 .composer textarea { display: block; width: 100%; padding: 5px; resize: vertical; min-height: 50px; max-height: 180px; background: transparent; border: 0; color: #ebebed; font-size: 13px; }

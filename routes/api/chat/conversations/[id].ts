@@ -19,7 +19,7 @@ export const GET = defineHandler(async (c) => {
   try {
     const client = new OpenAI({ apiKey, logLevel: 'off', maxRetries: 1 });
     const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(20_000)]);
-    return c.json({ messages: await readConversation(client, id.data, signal) });
+    return c.json({ messages: await readConversation(client, id.data, viewer.id, signal) });
   } catch {
     return c.json({ error: '会話を読み込めませんでした。もう一度お試しください。' }, 502);
   }

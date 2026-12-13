@@ -1,8 +1,8 @@
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { z } from 'zod';
 import {
-  chatEvent, chatMessageSchema, conversationSchema, ticketSchema, viewerSchema,
-  type ChatEvent, type ChatInput, type CreateTicketInput,
+  chatEvent, chatItem, conversationSchema, deleteApproval, ticketSchema, viewerSchema,
+  type ChatEvent, type ChatInput, type CreateTicketInput, type DeleteDecision,
 } from './contracts';
 
 async function requireOk(response: Response) {
@@ -13,7 +13,7 @@ async function requireOk(response: Response) {
 
 export async function getSession(signal?: AbortSignal) {
   const response = await fetch('/api/session', { signal }).then(requireOk);
-  return z.object({ googleReady: z.boolean(), viewer: viewerSchema.nullable() })
+  return z.object({ googleReady: z.boolean(), chatReady: z.boolean(), viewer: viewerSchema.nullable() })
     .parse(await response.json());
 }
 
@@ -38,7 +38,16 @@ export async function getConversations(signal: AbortSignal) {
 
 export async function getConversationMessages(id: string, signal: AbortSignal) {
   const response = await fetch(`/api/chat/conversations/${encodeURIComponent(id)}`, { signal }).then(requireOk);
-  return z.object({ messages: chatMessageSchema.array() }).parse(await response.json()).messages;
+  return z.object({ messages: chatItem.array() }).parse(await response.json()).messages;
+}
+
+export async function submitDeleteDecision(conversationId: string, approvalId: string, decision: DeleteDecision) {
+  const response = await fetch(`/api/chat/conversations/${encodeURIComponent(conversationId)}/delete-approvals/${encodeURIComponent(approvalId)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(decision),
+  }).then(requireOk);
+  return deleteApproval.parse(await response.json());
 }
 
 export async function streamChat(

@@ -1,6 +1,6 @@
 # Ticket Desk
 
-Google でログインし、チャットからチケットを起票する個人用 Web アプリ。初版の [要件](docs/mvp.md) と [ドメインモデル](docs/domain-model.md) は `docs/` にまとめている。
+Google でログインし、チャットからチケットを操作する個人用 Web アプリ。[エージェントの機能](docs/agent.md)、[アーキテクチャ](docs/architecture.md)、初版の [要件](docs/mvp.md)、[ドメインモデル](docs/domain-model.md) は `docs/` にまとめている。
 
 ## ローカルで試す
 

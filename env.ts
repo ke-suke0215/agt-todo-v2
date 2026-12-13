@@ -8,5 +8,8 @@ export default defineEnv({
   BETTER_AUTH_SECRET: string().optional(),
   OPENAI_API_KEY: string().optional(),
   OPENAI_MODEL: string().default('gpt-6-luna'),
+  LANGFUSE_PUBLIC_KEY: string().optional(),
+  LANGFUSE_SECRET_KEY: string().optional(),
+  LANGFUSE_BASE_URL: url().optional(),
   TICKET_LOCAL_LOGIN: string().optional(),
 });

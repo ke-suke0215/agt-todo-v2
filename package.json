@@ -9,7 +9,8 @@
     "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
     "dev:local": "TICKET_LOCAL_LOGIN=1 npm run dev",
     "build": "vite build",
-    "check": "void prepare && tsc --noEmit"
+    "check": "void prepare && tsc --noEmit",
+    "test:agent": "node --test tests/agent.test.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^1",

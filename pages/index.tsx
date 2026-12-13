@@ -5,8 +5,12 @@ import {
   Sparkles, Ticket as TicketIcon, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { createTicket, getConversationMessages, getConversations, getSession, getTickets, streamChat } from '../src/api';
-import { ticketStatuses, type ChatMessage, type Conversation, type Ticket, type Viewer } from '../src/contracts';
+import { createTicket, getConversationMessages, getConversations, getSession, getTickets, streamChat, submitDeleteDecision } from '../src/api';
+import { ChatActivity } from '../src/components/chat-activity';
+import {
+  chatMessageLimit, reasoningEffort, reasoningEfforts, ticketDetailsLimit, ticketStatuses, type ChatEvent, type ChatItem,
+  type Conversation, type DeleteApproval, type DeleteDecision, type ReasoningEffort, type Ticket, type Viewer,
+} from '../src/contracts';
 import '../src/styles.css';
 
 const statusIcons = {
@@ -63,7 +67,7 @@ export default function Home() {
   }
 
   if (session?.viewer) {
-    return <Desk viewer={session.viewer} signOut={signOut} authError={error} />;
+    return <Desk viewer={session.viewer} signOut={signOut} authError={error} chatReady={session.chatReady} />;
   }
   return (
     <main className="login">
@@ -90,16 +94,42 @@ function windowError(session: Awaited<ReturnType<typeof getSession>> | undefined
 type ChatTurn = {
   requestId: string;
   message: string;
-  text: string;
-  ticket?: Ticket;
+  effort: ReasoningEffort;
+  items: ChatItem[];
+  saved: boolean;
   error?: string;
   pending: boolean;
 };
 
-function Desk({ viewer, signOut, authError }: {
+function updateChatItems(items: ChatItem[], event: ChatEvent): ChatItem[] {
+  if (event.type === 'text' || event.type === 'reasoning') {
+    const kind = event.type === 'text' ? 'assistant' : 'reasoning';
+    const existing = items.find((item) => item.id === event.id && item.kind === kind);
+    if (existing && 'text' in existing) {
+      return items.map((item) => item === existing ? { ...existing, text: existing.text + event.delta } : item);
+    }
+    return [...items, { kind, id: event.id, text: event.delta }];
+  }
+  if (event.type === 'tool_start') {
+    return [...items, { kind: 'tool', id: event.id, name: event.name, args: event.args }];
+  }
+  if (event.type === 'tool_result') {
+    return items.map((item) => item.kind === 'tool' && item.id === event.id
+      ? { ...item, result: event.result, approval: event.approval } : item);
+  }
+  return items;
+}
+
+function setApproval(items: ChatItem[], id: string, approval: DeleteApproval) {
+  return items.map((item) => item.kind === 'tool' && item.result?.ok &&
+    'approvalId' in item.result && item.result.approvalId === id ? { ...item, approval } : item);
+}
+
+function Desk({ viewer, signOut, authError, chatReady }: {
   viewer: Viewer;
   signOut: () => Promise<void>;
   authError: string;
+  chatReady: boolean;
 }) {
   const [tickets, setTickets] = useState<Ticket[]>();
   const [listError, setListError] = useState('');
@@ -113,29 +143,27 @@ function Desk({ viewer, signOut, authError }: {
   const [message, setMessage] = useState('');
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [active, setActive] = useState(false);
-  const [savedMessages, setSavedMessages] = useState<ChatMessage[]>([]);
+  const [savedMessages, setSavedMessages] = useState<ChatItem[]>([]);
+  const [effort, setEffort] = useState<ReasoningEffort>('low');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
   const [messagesReady, setMessagesReady] = useState(true);
   const conversationId = useRef<string | undefined>(undefined);
+  const ticketsVersion = useRef(0);
   const historyRequest = useRef<AbortController | null>(null);
   const inFlight = useRef<AbortController | null>(null);
   const streams = useRef(new Set<AbortController>());
   const composer = useRef<HTMLTextAreaElement>(null);
   const assistantLauncher = useRef<HTMLButtonElement>(null);
   const chatEnd = useRef<HTMLDivElement>(null);
+  const followChat = useRef(true);
   const search = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const controller = new AbortController();
-    getTickets(controller.signal).then((loaded) => {
-      setTickets((current) => {
-        const stored = new Set(loaded.map(({ id }) => id));
-        return [...(current ?? []).filter(({ id }) => !stored.has(id)), ...loaded];
-      });
-    }).catch((failure: unknown) => {
+    loadTickets(controller.signal).catch((failure: unknown) => {
       if (!controller.signal.aborted) setListError(errorText(failure));
     });
     return () => {
@@ -146,7 +174,7 @@ function Desk({ viewer, signOut, authError }: {
   }, []);
 
   useEffect(() => {
-    chatEnd.current?.scrollIntoView({ block: 'nearest' });
+    if (followChat.current) chatEnd.current?.scrollIntoView({ block: 'nearest' });
   }, [turns, savedMessages, assistantOpen, historyOpen]);
 
   useEffect(() => {
@@ -171,7 +199,11 @@ function Desk({ viewer, signOut, authError }: {
   }, [draft]);
 
   function addTicket(ticket: Ticket) {
-    setTickets((previous) => [ticket, ...(previous || []).filter(({ id }) => id !== ticket.id)]);
+    ticketsVersion.current++;
+    setTickets((previous) => previous?.some(({ id }) => id === ticket.id)
+      ? previous.map((item) => item.id === ticket.id ? ticket : item)
+      : [ticket, ...(previous ?? [])]);
+    setSelectedTicket((previous) => previous?.id === ticket.id ? ticket : previous);
     setCollapsed((previous) => {
       const next = new Set(previous);
       next.delete(ticket.status);
@@ -216,6 +248,7 @@ function Desk({ viewer, signOut, authError }: {
     setSavedMessages([]);
     setMessage('');
     setMessagesReady(!id);
+    followChat.current = true;
     conversationId.current = id;
   }
 
@@ -252,7 +285,41 @@ function Desk({ viewer, signOut, authError }: {
     });
   }
 
-  async function send(requestId: string, text: string, retry = false) {
+  async function loadTickets(signal: AbortSignal) {
+    let version: number;
+    let loaded: Ticket[];
+    do {
+      version = ticketsVersion.current;
+      loaded = await getTickets(signal);
+      signal.throwIfAborted();
+    } while (version !== ticketsVersion.current);
+    setTickets(loaded);
+    setSelectedTicket((item) => item ? loaded.find(({ id }) => id === item.id) ?? null : null);
+    return loaded;
+  }
+
+  async function decide(approvalId: string, ticketId: string, decision: DeleteDecision) {
+    const id = conversationId.current;
+    if (!id) return;
+    const approval = await submitDeleteDecision(id, approvalId, decision);
+    if (approval.state === 'deleted' || approval.state === 'missing') {
+      ticketsVersion.current++;
+      setTickets((current) => current?.filter((ticket) => ticket.id !== ticketId));
+      setSelectedTicket((current) => current?.id === ticketId ? null : current);
+    } else if (approval.state === 'changed') {
+      addTicket(approval.ticket);
+    }
+    if (conversationId.current !== id) return;
+    setSavedMessages((items) => setApproval(items, approvalId, approval));
+    setTurns((current) => current.map((turn) => ({ ...turn, items: setApproval(turn.items, approvalId, approval) })));
+  }
+
+  function openTicketById(id: string) {
+    const ticket = tickets?.find((item) => item.id === id);
+    if (ticket) setSelectedTicket(ticket);
+  }
+
+  async function send(requestId: string, text: string, effort: ReasoningEffort, retry = false) {
     if (inFlight.current) return;
     const controller = new AbortController();
     inFlight.current = controller;
@@ -261,30 +328,28 @@ function Desk({ viewer, signOut, authError }: {
     const update = (change: (turn: ChatTurn) => ChatTurn) => {
       setTurns((previous) => previous.map((turn) => turn.requestId === requestId ? change(turn) : turn));
     };
-    if (retry) update((turn) => ({ ...turn, text: '', error: undefined, pending: true }));
-    else setTurns((previous) => [...previous, { requestId, message: text, text: '', pending: true }]);
+    if (retry) update((turn) => ({ ...turn, items: [], error: undefined, pending: true }));
+    else setTurns((previous) => [...previous, { requestId, message: text, effort, items: [], pending: true, saved: false }]);
 
     try {
-      await streamChat({ requestId, message: text, conversationId: conversationId.current }, controller.signal, (event) => {
+      let replayed = false;
+      await streamChat({ requestId, message: text, effort, conversationId: conversationId.current }, controller.signal, (event) => {
         if (event.type === 'ticket') addTicket(event.ticket);
         if (inFlight.current !== controller || controller.signal.aborted) return;
         if (event.type === 'conversation') conversationId.current = event.id;
-        if (event.type === 'text') update((turn) => ({ ...turn, text: turn.text + event.delta }));
-        if (event.type === 'ticket') {
-          const ticket = event.ticket;
-          update((turn) => ({ ...turn, ticket }));
-        }
+        if (event.type === 'replay') replayed = true;
+        if (event.type === 'ticket') update((turn) => ({ ...turn, saved: true }));
+        if (event.type === 'text' || event.type === 'reasoning' || event.type === 'tool_start' || event.type === 'tool_result')
+          update((turn) => ({ ...turn, items: updateChatItems(turn.items, event) }));
       });
+      if (replayed) {
+        await loadTickets(controller.signal).catch(() => {});
+        if (inFlight.current === controller && conversationId.current) openConversation(conversationId.current);
+      }
     } catch (failure) {
       if (controller.signal.aborted) return;
       if (inFlight.current === controller) update((turn) => ({ ...turn, error: errorText(failure) }));
-      const refreshed = await getTickets(controller.signal).catch(() => null);
-      if (refreshed && !controller.signal.aborted) {
-        setTickets((current) => {
-          const known = new Set(refreshed.map(({ id }) => id));
-          return [...(current ?? []).filter(({ id }) => !known.has(id)), ...refreshed];
-        });
-      }
+      await loadTickets(controller.signal).catch(() => {});
     } finally {
       streams.current.delete(controller);
       if (inFlight.current === controller && !controller.signal.aborted) {
@@ -298,9 +363,10 @@ function Desk({ viewer, signOut, authError }: {
   function submit(event: FormEvent) {
     event.preventDefault();
     const text = message.trim();
-    if (!text || inFlight.current || historyOpen || !messagesReady) return;
+    if (!text || inFlight.current || historyOpen || !messagesReady || !chatReady) return;
+    followChat.current = true;
     setMessage('');
-    void send(crypto.randomUUID(), text);
+    void send(crypto.randomUUID(), text, effort);
   }
 
   const term = query.trim().toLowerCase();
@@ -406,15 +472,19 @@ function Desk({ viewer, signOut, authError }: {
             </div>}
             {!historyLoading && !historyError && !conversations.length && <p>保存された会話はまだありません。</p>}
             <ul className="conversation-list">
-              {conversations.map(({ id, updatedAt }) => <li key={id}>
+              {conversations.map(({ id, updatedAt, title }) => <li key={id}>
                 <button className="toolbar-button" onClick={() => openConversation(id)}>
+                  <span>{title ?? 'タイトルなし'}</span>
                   <time dateTime={updatedAt}>{conversationDate.format(new Date(updatedAt))}</time>
                   <ChevronRight size={14} />
                 </button>
               </li>)}
             </ul>
           </section> : <>
-            <div className="chat-log" role="log" aria-label="チャット">
+            <div className="chat-log" role="log" aria-label="チャット" onScroll={(event) => {
+              const log = event.currentTarget;
+              followChat.current = log.scrollHeight - log.scrollTop - log.clientHeight < 64;
+            }}>
               {historyLoading && <p role="status">読み込み中…</p>}
               {historyError && <div className="turn-error" role="alert"><p>{historyError}</p>
                 <button className="outline-button" onClick={() => {
@@ -423,38 +493,44 @@ function Desk({ viewer, signOut, authError }: {
               </div>}
               {messagesReady && !turns.length && !savedMessages.length && <div className="chat-empty">
                 <span className="chat-empty-icon"><Sparkles size={22} /></span>
-                <p>追加したいチケットを入力</p>
-                <button className="prompt" onClick={() => { setMessage('牛乳を買うを追加して'); composer.current?.focus(); }}>
+                <p>チケットの追加、検索、変更を依頼できます。</p>
+                <button className="prompt" disabled={!chatReady} onClick={() => { setMessage('牛乳を買うを追加して'); composer.current?.focus(); }}>
                   牛乳を買うを追加して
                 </button>
               </div>}
               {savedMessages.map((item) => <div className="turn" key={item.id}>
-                <p className={item.role === 'user' ? 'user-message' : 'assistant-message'}>{item.text}</p>
+                <ChatActivity item={item} openTicket={openTicketById} decide={decide} />
               </div>)}
               {turns.map((turn) => <section className="turn" key={turn.requestId}>
                 <p className="user-message">{turn.message}</p>
-                {turn.ticket && <button className="created-ticket" onClick={() => turn.ticket && setSelectedTicket(turn.ticket)}><CircleCheck size={16} /><span>{turn.ticket.title}</span><ChevronRight size={15} /></button>}
-                {(turn.text || turn.pending) && <p className="assistant-message">{turn.text || '応答中…'}</p>}
+                {turn.items.map((item) => <ChatActivity key={item.id} item={item} pending={turn.pending} openTicket={openTicketById} decide={decide} />)}
+                {turn.pending && !turn.items.length && <p className="assistant-message" role="status">応答中…</p>}
                 {turn.error && <div className="turn-error" role="alert"><p>{turn.error}</p>
-                  {!turn.ticket && <button className="outline-button" disabled={active} onClick={() => void send(turn.requestId, turn.message, true)}>再試行</button>}
+                  {!turn.saved && <button className="outline-button" disabled={active || !chatReady} onClick={() => void send(turn.requestId, turn.message, turn.effort, true)}>再試行</button>}
                   <button className="outline-button" onClick={openHistory}>履歴を確認</button>
                 </div>}
               </section>)}
               <div ref={chatEnd} />
             </div>
             <form className="composer" onSubmit={submit}>
+              {!chatReady && <p role="status">チャットを使うには OpenAI API キーを設定してください。</p>}
               <label className="visually-hidden" htmlFor="message">メッセージ</label>
-              <textarea id="message" ref={composer} value={message} placeholder="メッセージを入力…" maxLength={2000} rows={2} disabled={!messagesReady}
+              <textarea id="message" ref={composer} value={message} placeholder="メッセージを入力…" maxLength={chatMessageLimit} rows={2} disabled={!messagesReady || !chatReady}
                 onChange={(event) => setMessage(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                     event.preventDefault();
                     event.currentTarget.form?.requestSubmit();
                   }
                 }} />
               <div className="composer-footer">
+                <label className="reasoning-effort">推論
+                  <select value={effort} disabled={!chatReady} onChange={(event) => setEffort(reasoningEffort.parse(event.target.value))}>
+                    {reasoningEfforts.map((level) => <option key={level} value={level}>{level}</option>)}
+                  </select>
+                </label>
                 <span title="⌘ / Ctrl + Enter で入力欄に移動"><Command size={13} /> ↵</span>
-                <button className="send-button" type="submit" disabled={!message.trim() || active || !messagesReady} aria-label="送信"><ArrowUp size={18} /></button>
+                <button className="send-button" type="submit" disabled={!message.trim() || active || !messagesReady || !chatReady} aria-label="送信"><ArrowUp size={18} /></button>
               </div>
             </form>
           </>}
@@ -552,7 +628,7 @@ function TicketComposer({ draft, close, saved }: {
         <label className="visually-hidden" htmlFor="ticket-title">タイトル</label>
         <input ref={title} id="ticket-title" name="title" maxLength={200} placeholder="チケットのタイトル" required />
         <label className="visually-hidden" htmlFor="ticket-description">説明</label>
-        <textarea id="ticket-description" name="details" maxLength={2000} rows={3} placeholder="説明を追加…" />
+        <textarea id="ticket-description" name="details" maxLength={ticketDetailsLimit} rows={3} placeholder="説明を追加…" />
         {error && <p className="error" role="alert">{error}</p>}
       </div>
       <footer className="dialog-footer">
