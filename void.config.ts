@@ -8,6 +8,8 @@ export default defineConfig({
   cloudflare: {
     name: 'agt-todo-v2',
     workers_dev: true,
+    preview_urls: true,
+    routes: [],
     d1_databases: [{
       binding: 'DB',
       database_name: 'agt-todo-v2-db',
