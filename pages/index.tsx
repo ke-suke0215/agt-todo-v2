@@ -1,7 +1,7 @@
 import { createAuthClient } from 'better-auth/react';
 import {
-  ArrowUp, Circle, CircleCheck, CircleDashed, CircleDot, CirclePlay, CircleX,
-  ChevronDown, ChevronRight, Command, List, LogOut, PanelRight, Plus, Search,
+  ArrowUp, Check, Circle, CircleCheck, CircleDashed, CircleDot, CirclePlay, CircleX,
+  ChevronDown, ChevronRight, Command, List, LogOut, Plus, Search,
   Sparkles, Ticket as TicketIcon, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -104,7 +104,7 @@ function Desk({ viewer, signOut, authError }: {
   const [tickets, setTickets] = useState<Ticket[]>();
   const [listError, setListError] = useState('');
   const [collapsed, setCollapsed] = useState<Set<Ticket['status']>>(new Set());
-  const [assistantOpen, setAssistantOpen] = useState(true);
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
   const [draft, setDraft] = useState<{ requestId: string; status: Ticket['status'] }>();
   const [query, setQuery] = useState('');
@@ -115,6 +115,7 @@ function Desk({ viewer, signOut, authError }: {
   const [active, setActive] = useState(false);
   const inFlight = useRef<AbortController | null>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const assistantLauncher = useRef<HTMLButtonElement>(null);
   const chatEnd = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
 
@@ -151,7 +152,8 @@ function Desk({ viewer, signOut, authError }: {
         setDraft({ requestId: crypto.randomUUID(), status: 'todo' });
       } else if (!event.metaKey && !event.ctrlKey && event.key === '/') {
         event.preventDefault();
-        search.current?.focus();
+        setSelectedTicket(null);
+        requestAnimationFrame(() => search.current?.focus());
       }
     }
     window.addEventListener('keydown', shortcuts);
@@ -172,6 +174,16 @@ function Desk({ viewer, signOut, authError }: {
   function openDraft(status: Ticket['status'] = 'todo') {
     setCreated(undefined);
     setDraft({ requestId: crypto.randomUUID(), status });
+  }
+
+  function openAssistant() {
+    setAssistantOpen(true);
+    requestAnimationFrame(() => composer.current?.focus());
+  }
+
+  function closeAssistant() {
+    setAssistantOpen(false);
+    assistantLauncher.current?.focus();
   }
 
   function toggleStatus(status: Ticket['status']) {
@@ -235,7 +247,7 @@ function Desk({ viewer, signOut, authError }: {
       <aside className="sidebar" aria-label="ナビゲーション">
         <div className="brand"><span className="brand-icon"><TicketIcon size={17} /></span>Ticket Desk</div>
         <a className="nav-link" href="/" aria-current="page"><List size={17} /> チケット</a>
-        <button className="nav-link nav-action" onClick={() => { setAssistantOpen(true); requestAnimationFrame(() => composer.current?.focus()); }}><Sparkles size={17} /> アシスタント</button>
+        <button className="nav-link nav-action" onClick={openAssistant}><Sparkles size={17} /> アシスタント</button>
         <div className="account">
           <span className="avatar">{viewer.name.slice(0, 1)}</span>
           <div className="account-name"><strong>{viewer.name}</strong><span>{viewer.local ? 'ローカル開発' : viewer.email}</span></div>
@@ -243,92 +255,109 @@ function Desk({ viewer, signOut, authError }: {
         </div>
         {authError && <p className="error" role="alert">{authError}</p>}
       </aside>
-      <main className="board">
-        <header className="board-header">
-          <h1>チケット</h1>
-          <div className="header-actions">
-            <button className="outline-button" onClick={() => setAssistantOpen(!assistantOpen)} aria-expanded={assistantOpen} aria-controls="assistant" aria-label="アシスタント"><PanelRight size={17} /></button>
-            <button className="primary-button" onClick={() => openDraft()}><Plus size={16} /> 新規チケット <kbd>C</kbd></button>
-          </div>
-        </header>
-        {selectedTicket && <TicketDetail ticket={selectedTicket} close={() => setSelectedTicket(null)} />}
-        <div className="list-toolbar">
-          <label className="list-search"><Search size={16} /><input ref={search} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="チケットを検索" aria-label="チケットを検索" /><kbd>/</kbd></label>
-          <label className="empty-toggle"><input type="checkbox" checked={showEmpty} onChange={(event) => setShowEmpty(event.target.checked)} /> 空のグループ</label>
-        </div>
-        {listError && <p className="board-message error" role="alert">{listError}</p>}
-        {!tickets && !listError && <p className="board-message" role="status">読み込み中…</p>}
-        {tickets && !matching.length && <div className="list-empty">
-          <TicketIcon size={22} />
-          <h2>{term ? '一致するチケットがありません' : 'チケットはまだありません'}</h2>
-          {!term && <button className="outline-button" onClick={() => openDraft()}><Plus size={15} /> 新規チケット</button>}
-        </div>}
-        {tickets && <div className="groups">
-          {ticketStatuses.map(([status, label]) => {
-            const Icon = statusIcons[status];
-            const group = matching.filter((ticket) => ticket.status === status);
-            if (!group.length && (!showEmpty || term)) return null;
-            const expanded = !collapsed.has(status);
-            return (
-              <section key={status} className="status-group">
-                <div className="group-header">
-                  <h2><button className="group-toggle" onClick={() => toggleStatus(status)} aria-expanded={expanded} aria-controls={`group-${status}`}>
-                    {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                    <Icon size={15} className={`status-icon ${status}`} /> {label} <span>{group.length}</span>
-                  </button></h2>
-                  <button className="group-add" aria-label={`${label} にチケットを追加`} onClick={() => openDraft(status)}><Plus size={15} /></button>
-                </div>
-                <ul id={`group-${status}`} hidden={!expanded}>
-                  {group.map((ticket) => <li key={ticket.id}>
-                    <button className="ticket-row" aria-pressed={selectedTicket?.id === ticket.id} onClick={() => setSelectedTicket(ticket)}>
-                      <Icon size={15} className={`status-icon ${status}`} />
-                      <span className="ticket-title">{ticket.title}</span>
-                      <time dateTime={ticket.createdAt}>{shortDate.format(new Date(ticket.createdAt))}</time>
-                      <ChevronRight className="row-chevron" size={15} />
-                    </button>
-                  </li>)}
-                </ul>
-              </section>
-            );
-          })}
-        </div>}
-      </main>
-      {assistantOpen && <aside className="assistant" id="assistant" aria-label="アシスタント">
-        <header className="assistant-header"><Sparkles size={17} /><h2>アシスタント</h2><button className="icon-button" onClick={() => setAssistantOpen(false)} aria-label="アシスタントを閉じる"><X size={16} /></button></header>
-        <div className="chat-log" role="log" aria-label="チャット">
-          {!turns.length && <div className="chat-empty">
-            <span className="chat-empty-icon"><Sparkles size={22} /></span>
-            <p>追加したいチケットを入力</p>
-            <button className="prompt" onClick={() => { setMessage('牛乳を買うを追加して'); composer.current?.focus(); }}>
-              牛乳を買うを追加して
-            </button>
-          </div>}
-          {turns.map((turn) => <section className="turn" key={turn.requestId}>
-            <p className="user-message">{turn.message}</p>
-            {turn.ticket && <button className="created-ticket" onClick={() => turn.ticket && setSelectedTicket(turn.ticket)}><CircleCheck size={16} /><span>{turn.ticket.title}</span><ChevronRight size={15} /></button>}
-            {(turn.text || turn.pending) && <p className="assistant-message">{turn.text || '応答中…'}</p>}
-            {turn.error && <div className="turn-error" role="alert"><p>{turn.error}</p>
-              {!turn.ticket && <button className="outline-button" disabled={active} onClick={() => void send(turn.requestId, turn.message, true)}>再試行</button>}
+      <div className="main-frame">
+        <main className="board">
+          <header className="board-header">
+            {selectedTicket ? <nav className="breadcrumb" aria-label="現在の位置">
+              <button className="toolbar-button" onClick={() => setSelectedTicket(null)}>チケット</button>
+              <ChevronRight size={13} aria-hidden="true" />
+              <span aria-current="page">{selectedTicket.title}</span>
+            </nav> : <h1>チケット</h1>}
+            <div className="header-actions">
+              <button className="toolbar-button new-ticket" onClick={() => openDraft()}><Plus size={15} /> 新規チケット <kbd>C</kbd></button>
+            </div>
+          </header>
+          {selectedTicket ? <TicketDetail ticket={selectedTicket} /> : <>
+            <div className="list-toolbar">
+              <label className="empty-toggle"><input type="checkbox" checked={showEmpty} onChange={(event) => setShowEmpty(event.target.checked)} /> 空のグループ</label>
+              <label className="list-search"><Search size={14} /><input ref={search} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="チケットを検索" aria-label="チケットを検索" /><kbd>/</kbd></label>
+            </div>
+            {listError && <p className="board-message error" role="alert">{listError}</p>}
+            {!tickets && !listError && <p className="board-message" role="status">読み込み中…</p>}
+            {tickets && !matching.length && <div className="list-empty">
+              <TicketIcon size={22} />
+              <h2>{term ? '一致するチケットがありません' : 'チケットはまだありません'}</h2>
+              {!term && <button className="outline-button" onClick={() => openDraft()}><Plus size={15} /> 新規チケット</button>}
             </div>}
-          </section>)}
-          <div ref={chatEnd} />
-        </div>
-        <form className="composer" onSubmit={submit}>
-          <label className="visually-hidden" htmlFor="message">メッセージ</label>
-          <textarea id="message" ref={composer} value={message} placeholder="チケットの追加を依頼…" maxLength={2000} rows={2}
-            onChange={(event) => setMessage(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
-              }
-            }} />
-          <div className="composer-footer">
-            <span title="⌘ / Ctrl + Enter で入力欄に移動"><Command size={13} /> ↵</span>
-            <button className="send-button" type="submit" disabled={!message.trim() || active} aria-label="送信"><ArrowUp size={18} /></button>
+            {tickets && <div className="groups">
+              {ticketStatuses.map(([status, label]) => {
+                const Icon = statusIcons[status];
+                const group = matching.filter((ticket) => ticket.status === status);
+                if (!group.length && (!showEmpty || term)) return null;
+                const expanded = !collapsed.has(status);
+                return (
+                  <section key={status} className="status-group">
+                    <div className="group-header">
+                      <h2><button className="group-toggle" onClick={() => toggleStatus(status)} aria-expanded={expanded} aria-controls={`group-${status}`}>
+                        {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                        <Icon size={15} className={`status-icon ${status}`} /> {label} <span>{group.length}</span>
+                      </button></h2>
+                      <button className="group-add" aria-label={`${label} にチケットを追加`} onClick={() => openDraft(status)}><Plus size={15} /></button>
+                    </div>
+                    <ul id={`group-${status}`} hidden={!expanded}>
+                      {group.map((ticket) => <li key={ticket.id}>
+                        <button className="ticket-row" onClick={() => setSelectedTicket(ticket)}>
+                          <Icon size={15} className={`status-icon ${status}`} />
+                          <span className="ticket-title">{ticket.title}</span>
+                          <time dateTime={ticket.createdAt}>{shortDate.format(new Date(ticket.createdAt))}</time>
+                          <ChevronRight className="row-chevron" size={15} />
+                        </button>
+                      </li>)}
+                    </ul>
+                  </section>
+                );
+              })}
+            </div>}
+          </>}
+        </main>
+        {assistantOpen && <aside className="assistant" id="assistant" aria-label="アシスタント" onKeyDown={(event) => {
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            closeAssistant();
+          }
+        }}>
+          <header className="assistant-header"><Sparkles size={16} /><h2>アシスタント</h2><button className="icon-button" onClick={closeAssistant} aria-label="アシスタントを閉じる"><X size={16} /></button></header>
+          <div className="chat-log" role="log" aria-label="チャット">
+            {!turns.length && <div className="chat-empty">
+              <span className="chat-empty-icon"><Sparkles size={22} /></span>
+              <p>追加したいチケットを入力</p>
+              <button className="prompt" onClick={() => { setMessage('牛乳を買うを追加して'); composer.current?.focus(); }}>
+                牛乳を買うを追加して
+              </button>
+            </div>}
+            {turns.map((turn) => <section className="turn" key={turn.requestId}>
+              <p className="user-message">{turn.message}</p>
+              {turn.ticket && <button className="created-ticket" onClick={() => turn.ticket && setSelectedTicket(turn.ticket)}><CircleCheck size={16} /><span>{turn.ticket.title}</span><ChevronRight size={15} /></button>}
+              {(turn.text || turn.pending) && <p className="assistant-message">{turn.text || '応答中…'}</p>}
+              {turn.error && <div className="turn-error" role="alert"><p>{turn.error}</p>
+                {!turn.ticket && <button className="outline-button" disabled={active} onClick={() => void send(turn.requestId, turn.message, true)}>再試行</button>}
+              </div>}
+            </section>)}
+            <div ref={chatEnd} />
           </div>
-        </form>
-      </aside>}
+          <form className="composer" onSubmit={submit}>
+            <label className="visually-hidden" htmlFor="message">メッセージ</label>
+            <textarea id="message" ref={composer} value={message} placeholder="チケットの追加を依頼…" maxLength={2000} rows={2}
+              onChange={(event) => setMessage(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }} />
+            <div className="composer-footer">
+              <span title="⌘ / Ctrl + Enter で入力欄に移動"><Command size={13} /> ↵</span>
+              <button className="send-button" type="submit" disabled={!message.trim() || active} aria-label="送信"><ArrowUp size={18} /></button>
+            </div>
+          </form>
+        </aside>}
+      </div>
+      <div className="utility-bar">
+        <button ref={assistantLauncher} className="toolbar-button assistant-launcher" onClick={assistantOpen ? closeAssistant : openAssistant}
+          aria-expanded={assistantOpen} aria-controls={assistantOpen ? 'assistant' : undefined}>
+          <Sparkles size={14} /> アシスタント
+        </button>
+      </div>
       {draft && <TicketComposer key={draft.requestId} draft={draft} close={() => setDraft(undefined)} saved={(ticket) => {
         addTicket(ticket);
         setDraft(undefined);
@@ -343,24 +372,24 @@ function Desk({ viewer, signOut, authError }: {
   );
 }
 
-function TicketDetail({ ticket, close }: { ticket: Ticket; close: () => void }) {
+function TicketDetail({ ticket }: { ticket: Ticket }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const Icon = statusIcons[ticket.status];
   const label = ticketStatuses.find(([value]) => value === ticket.status)?.[1];
   useEffect(() => { heading.current?.focus(); }, [ticket.id]);
 
   return <section className="ticket-detail" aria-label="チケット詳細">
-    <header className="detail-header">
-      <TicketIcon size={17} /><h2 ref={heading} tabIndex={-1}>{ticket.title}</h2>
-      <button className="icon-button" onClick={close} aria-label="詳細を閉じる"><X size={16} /></button>
-    </header>
-    <div className="detail-content">
-      <dl className="detail-properties">
+    <article className="detail-content">
+      <h1 ref={heading} tabIndex={-1}>{ticket.title}</h1>
+      {ticket.details && <p className="detail-description">{ticket.details}</p>}
+    </article>
+    <aside className="detail-properties">
+      <h2>プロパティ</h2>
+      <dl>
         <div><dt>ステータス</dt><dd><Icon size={16} className={`status-icon ${ticket.status}`} />{label}</dd></div>
         <div><dt>作成日</dt><dd><time dateTime={ticket.createdAt}>{longDate.format(new Date(ticket.createdAt))}</time></dd></div>
       </dl>
-      {ticket.details && <p className="detail-description">{ticket.details}</p>}
-    </div>
+    </aside>
   </section>;
 }
 
@@ -374,7 +403,6 @@ function TicketComposer({ draft, close, saved }: {
   const [status, setStatus] = useState(draft.status);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const Icon = statusIcons[status];
 
   useEffect(() => {
     const element = dialog.current;
@@ -413,18 +441,72 @@ function TicketComposer({ draft, close, saved }: {
         <button type="button" onClick={close} disabled={saving} className="icon-button" aria-label="閉じる"><X size={17} /></button>
       </header>
       <div className="dialog-fields">
-        <label>タイトル<input ref={title} name="title" maxLength={200} placeholder="例：牛乳を買う" required /></label>
-        <label>説明<textarea name="details" maxLength={2000} rows={4} placeholder="詳細を追加（任意）" /></label>
+        <label className="visually-hidden" htmlFor="ticket-title">タイトル</label>
+        <input ref={title} id="ticket-title" name="title" maxLength={200} placeholder="チケットのタイトル" required />
+        <label className="visually-hidden" htmlFor="ticket-description">説明</label>
+        <textarea id="ticket-description" name="details" maxLength={2000} rows={3} placeholder="説明を追加…" />
         {error && <p className="error" role="alert">{error}</p>}
       </div>
       <footer className="dialog-footer">
-        <label className="status-select"><Icon className={`status-icon ${status}`} size={16} />
-          <select aria-label="ステータス" value={status} onChange={(event) => setStatus(event.target.value as Ticket['status'])}>
-            {ticketStatuses.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
+        <StatusPicker status={status} change={setStatus} />
         <button type="submit" className="primary-button" disabled={saving}>{saving ? '作成中…' : 'チケットを作成'}</button>
       </footer>
     </form>
   </dialog>;
+}
+
+function StatusPicker({ status, change }: {
+  status: Ticket['status'];
+  change: (status: Ticket['status']) => void;
+}) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState('');
+  const Icon = statusIcons[status];
+  const label = ticketStatuses.find(([value]) => value === status)?.[1];
+  const options = ticketStatuses.filter(([, name]) => name.toLowerCase().includes(query.trim().toLowerCase()));
+
+  function choose(value: Ticket['status']) {
+    change(value);
+    menu.current?.hidePopover();
+    trigger.current?.focus();
+  }
+
+  return <>
+    <button ref={trigger} type="button" className="status-select" popoverTarget="ticket-status-options" aria-label={`ステータスを選択: ${label}`}>
+      <Icon className={`status-icon ${status}`} size={15} />{label}<ChevronDown size={13} />
+    </button>
+    <div ref={menu} id="ticket-status-options" popover="auto" className="status-options"
+      onToggle={(event) => {
+        if (event.currentTarget.matches(':popover-open')) search.current?.focus();
+        else setQuery('');
+      }}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          const buttons = [...event.currentTarget.querySelectorAll('button')];
+          if (buttons.length === 0) return;
+          event.preventDefault();
+          const focused = buttons.findIndex((button) => button === document.activeElement);
+          const direction = event.key === 'ArrowDown' ? 1 : -1;
+          const next = focused < 0 ? (direction === 1 ? 0 : buttons.length - 1) : (focused + direction + buttons.length) % buttons.length;
+          buttons[next].focus();
+        } else if (event.key === 'Enter' && event.target === search.current) {
+          event.preventDefault();
+          if (options[0]) choose(options[0][0]);
+        }
+      }}>
+      <input ref={search} type="search" aria-label="ステータスを検索" placeholder="ステータスを検索…" value={query} onChange={(event) => setQuery(event.target.value)} />
+      <div className="status-choices" role="group" aria-label="ステータス">
+        {options.map(([value, name]) => {
+          const OptionIcon = statusIcons[value];
+          return <button key={value} type="button" aria-pressed={value === status} onClick={() => choose(value)}>
+            <OptionIcon className={`status-icon ${value}`} size={15} /><span>{name}</span>{value === status && <Check size={14} />}
+          </button>;
+        })}
+        {!options.length && <p>一致するステータスがありません</p>}
+      </div>
+    </div>
+  </>;
 }
